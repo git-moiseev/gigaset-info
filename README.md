@@ -14,13 +14,14 @@ The application replaces the original Gigaset Info Services endpoints with a loc
 - Last known weather data retained during API failures
 - Health-check endpoint
 - Configurable location and time zone
+- Optional status lines from Home Assistant (e.g. "Washer done")
 
 ## Requirements
 
 - Python 3.10 or newer
 - Network access to api.open-meteo.com
 - Local DNS override directing the Gigaset Info Services hostname to this server
-- Gigaset C610A IP with a compatible handset
+- Gigaset C610A IP with a compatible handset (also tested: N300A IP base with Comfort 550HX handsets)
 
 ## Installation
 
@@ -175,7 +176,12 @@ Edit `.env` to configure your coordinates and time zone.
 |---|---|---|
 | LAT | Latitude | 12.34 |
 | LON | Longitude | 56.78 |
-| TZ | IANA time zone | Etc/GMT |
+| TZ | Optional IANA time zone. If set, it overrides the `tz` parameter sent by the base | Europe/Amsterdam |
+| HA_URL | Optional Home Assistant URL | http://homeassistant.local:8123 |
+| HA_TOKEN | Long-lived access token (preferably of a non-admin user) | |
+| HA_ENTITY | Entity whose state holds the status lines | sensor.gigaset_ticker |
+| HA_SEPARATOR | Separator between lines in that state | \| |
+| HA_CACHE_TTL | Seconds to cache the Home Assistant state | 20 |
 
 The application loads `.env` automatically using `python-dotenv`.
 
@@ -186,6 +192,30 @@ cd /opt/gigaset && venv/bin/gunicorn --bind 0.0.0.0:80 --workers 1 app:app
 ```
 
 Port 80 is required by the current local Gigaset configuration. Binding to this privileged port requires appropriate permissions.
+
+## Home Assistant status lines (optional)
+
+If `HA_URL` and `HA_TOKEN` are set, the service reads the state of `HA_ENTITY` and shows each part (split on `|`) as a centered line below the weather. An empty state shows nothing. If Home Assistant cannot be reached, only the weather is shown.
+
+Keep the logic in Home Assistant, for example a template sensor:
+
+```yaml
+template:
+  - sensor:
+      - name: "Gigaset ticker"
+        unique_id: gigaset_ticker
+        state: >
+          {% set items = [] %}
+          {% if is_state('sensor.washing_machine_state', 'running') %}
+            {% set items = items + ['Washer running'] %}
+          {% endif %}
+          {% if is_state('input_boolean.dishwasher_done', 'on') %}
+            {% set items = items + ['Dishwasher done'] %}
+          {% endif %}
+          {{ items | join(' | ') }}
+```
+
+Because the handset refreshes every 60 seconds, a line appears or disappears within a minute of the state change.
 
 ## Endpoints
 
@@ -225,6 +255,14 @@ Verified behavior:
 - CSS font-size changes do not work.
 - Standard HTML heading tags do not enlarge text.
 - External PNG and WBMP images were not displayed in testing.
+
+Comfort 550HX (with an N300A IP base) behaves differently:
+
+- The screensaver shows the title plus about 7 lines.
+- Lines longer than about 16 characters are cut off with "…"; they do not wrap.
+- `text-align:center` works, `font-weight:bold` is ignored.
+- A paragraph that contains `<b>` is not shown at all.
+- The base always sends `tz=0`, so set `TZ` in `.env`.
 
 ## License
 

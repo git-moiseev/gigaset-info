@@ -25,6 +25,18 @@ LAT = float(os.environ["LAT"])
 LON = float(os.environ["LON"])
 CACHE_TTL = int(os.getenv("CACHE_TTL", 1800))
 
+# Optional: some bases (e.g. N300A IP) always send tz=0. If TZ is set, it is used
+# instead of the tz parameter from the base.
+TZ_NAME = os.getenv("TZ", "")
+
+# Optional Home Assistant status lines, shown below the weather.
+# The state of HA_ENTITY is split on HA_SEPARATOR; an empty state shows nothing.
+HA_URL = os.getenv("HA_URL", "").rstrip("/")
+HA_TOKEN = os.getenv("HA_TOKEN", "")
+HA_ENTITY = os.getenv("HA_ENTITY", "sensor.gigaset_ticker")
+HA_SEPARATOR = os.getenv("HA_SEPARATOR", "|")
+HA_CACHE_TTL = int(os.getenv("HA_CACHE_TTL", 20))
+
 PARAMS = {
     "latitude": LAT,
     "longitude": LON,
@@ -73,6 +85,13 @@ cache = {
 
 cache_lock = Lock()
 
+ha_cache = {
+    "lines": [],
+    "updated": None,
+}
+
+ha_lock = Lock()
+
 
 def get_weather():
     with cache_lock:
@@ -101,6 +120,37 @@ def get_weather():
             return cache["data"], True
 
 
+def get_ha_lines():
+    """Status lines from Home Assistant. Returns [] when not configured or on errors."""
+    if not (HA_URL and HA_TOKEN):
+        return []
+
+    with ha_lock:
+        now = time.monotonic()
+
+        if ha_cache["updated"] is not None and now - ha_cache["updated"] < HA_CACHE_TTL:
+            return ha_cache["lines"]
+
+        try:
+            response = requests.get(
+                f"{HA_URL}/api/states/{HA_ENTITY}",
+                headers={"Authorization": f"Bearer {HA_TOKEN}"},
+                timeout=3,
+            )
+            response.raise_for_status()
+            state = response.json().get("state", "")
+            if state in ("unknown", "unavailable"):
+                state = ""
+        except (requests.RequestException, ValueError):
+            app.logger.warning("Home Assistant error reading %s", HA_ENTITY)
+            state = ""
+
+        ha_cache["lines"] = [part.strip() for part in state.split(HA_SEPARATOR) if part.strip()]
+        ha_cache["updated"] = now
+
+        return ha_cache["lines"]
+
+
 def fmt(value, suffix="", decimals=0):
     if value is None:
         return "--"
@@ -114,8 +164,11 @@ def paragraph(text, style=""):
 def render_weather():
     data, stale = get_weather()
 
-    tz_minutes = request.args.get("tz", default=0, type=int)
-    tz = timezone(timedelta(minutes=tz_minutes))
+    if TZ_NAME:
+        tz = ZoneInfo(TZ_NAME)
+    else:
+        tz_minutes = request.args.get("tz", default=0, type=int)
+        tz = timezone(timedelta(minutes=tz_minutes))
     now = datetime.now(tz)
     datestr = now.strftime("%A, %d %b")
 
@@ -164,6 +217,9 @@ def render_weather():
                 "STALE DATA",
                 "text-align:center;font-weight:bold",
             ))
+
+    for line in get_ha_lines():
+        body.append(paragraph(line, "text-align:center"))
 
     content = "\n".join(body)
 
